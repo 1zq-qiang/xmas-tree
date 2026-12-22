@@ -197,8 +197,8 @@ export const CONFIG = {
         pinchRatio: 0.35,
         pointExtension: 1.45,
         minHandSize: 0.04,
-        /** 形态切换防抖：连续这么多次识别结果一致才真正切换（30fps 下 8 帧 ≈ 0.27 秒） */
-        confirmFrames: 8,
+        /** 形态切换防抖：连续这么多次识别结果一致才真正切换（30fps 下 5 帧 ≈ 0.17 秒，兼顾灵敏与稳定） */
+        confirmFrames: 5,
         /** 手的横向 / 纵向位置平滑系数（越小越稳、越慢，0.18 约 0.2 秒跟上） */
         posSmooth: 0.18,
         /** 左右手标签是否互换（摄像头镜像导致，用户可切换） */

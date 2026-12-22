@@ -2,8 +2,8 @@
 chcp 65001 >nul
 cd /d "%~dp0"
 
-if not exist "vendor\mediapipe\hand_landmarker.task" (
-    echo [警告] 未找到本地手势模型 vendor\mediapipe\hand_landmarker.task
+if not exist "vendor\mediapipe\gesture_recognizer.task" (
+    echo [警告] 未找到本地手势模型 vendor\mediapipe\gesture_recognizer.task
     echo         手势将不可用，鼠标/键盘操作正常。
 )
 

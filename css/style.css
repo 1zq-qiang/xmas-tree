@@ -1018,6 +1018,9 @@ body.scene-fullscreen #ui-layer {
     -webkit-backdrop-filter: blur(12px);
     box-shadow: 0 8px 32px rgba(0, 0, 0, 0.6);
     z-index: 60;
+    /* #ui-layer 整层是 pointer-events:none（让鼠标穿透到 canvas），
+       形态栏即使被包在层里也要恢复点击，否则底部四个按钮点不动 */
+    pointer-events: auto;
 }
 
 #shape-dock button {
@@ -1120,4 +1123,143 @@ body.fs-playing #shape-dock {
     line-height: 1.3;
     color: #ffbc6a;
     word-break: break-all;
+}
+
+/* ============ 圣诞魔法：许愿 / 空投礼物 / 灯光秀 ============ */
+.magic-section .upload-btn.active {
+    color: #fff3b0;
+    border-color: rgba(255, 211, 105, 0.8);
+    box-shadow: 0 0 18px rgba(255, 194, 73, 0.3);
+}
+
+.magic-modal {
+    position: fixed;
+    inset: 0;
+    z-index: 230;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 20px;
+    pointer-events: auto;
+    background: rgba(3, 6, 14, 0.72);
+    backdrop-filter: blur(10px);
+    -webkit-backdrop-filter: blur(10px);
+    animation: fade-in 0.25s ease-out;
+}
+
+.magic-modal[hidden], #gift-inbox[hidden] { display: none; }
+
+.magic-card {
+    position: relative;
+    width: min(430px, 100%);
+    max-height: calc(100dvh - 40px);
+    overflow-y: auto;
+    padding: 28px;
+    text-align: center;
+    border: 1px solid rgba(255, 216, 123, 0.42);
+    border-radius: 20px;
+    background: linear-gradient(145deg, rgba(18, 30, 38, 0.98), rgba(9, 12, 25, 0.98));
+    box-shadow: 0 24px 80px rgba(0, 0, 0, 0.72), inset 0 0 35px rgba(255, 202, 92, 0.04);
+}
+
+.magic-card-icon { font-size: 38px; margin-bottom: 6px; }
+.magic-card h2 {
+    margin: 4px 0 10px;
+    color: #ffe6a3;
+    font-size: 20px;
+    font-weight: 500;
+    letter-spacing: 1px;
+}
+.magic-card p { color: rgba(242, 235, 217, 0.72); font-size: 13px; line-height: 1.7; }
+
+#wish-input {
+    width: 100%;
+    margin: 12px 0 18px;
+    padding: 13px 15px;
+    color: #fff5d6;
+    font-size: 15px;
+    text-align: center;
+    border: 1px solid rgba(255, 216, 123, 0.35);
+    border-radius: 10px;
+    outline: none;
+    background: rgba(0, 0, 0, 0.32);
+}
+#wish-input:focus { border-color: #e9bb58; box-shadow: 0 0 16px rgba(233, 187, 88, 0.16); }
+.magic-card-actions { display: flex; gap: 10px; }
+.magic-card-actions .upload-btn { flex: 1; }
+.magic-primary { color: #fff0b5; border-color: rgba(255, 215, 120, 0.55); }
+
+.magic-close {
+    position: absolute;
+    top: 10px;
+    right: 13px;
+    width: 32px;
+    height: 32px;
+    color: rgba(255, 255, 255, 0.7);
+    font-size: 25px;
+    border: 0;
+    background: transparent;
+    cursor: pointer;
+}
+#gift-photo {
+    display: block;
+    width: 100%;
+    max-height: 46dvh;
+    margin: 16px 0;
+    object-fit: contain;
+    border: 5px solid rgba(255, 245, 215, 0.92);
+    border-radius: 8px;
+    background: rgba(0, 0, 0, 0.25);
+    box-shadow: 0 8px 30px rgba(0, 0, 0, 0.38);
+}
+#gift-photo[hidden] { display: none; }
+#gift-message { color: #fff0c6; font-size: 15px; }
+.gift-signature { margin-top: 14px; color: #cda959; font: 11px 'Cinzel', serif; letter-spacing: 1px; }
+
+#gift-inbox {
+    position: fixed;
+    right: 22px;
+    bottom: 92px;
+    z-index: 85;
+    padding: 11px 17px;
+    color: #3c2805;
+    font-weight: 700;
+    font-size: 13px;
+    border: 1px solid #fff0ae;
+    border-radius: 999px;
+    background: linear-gradient(135deg, #fff0a6, #e9ad3d);
+    box-shadow: 0 5px 25px rgba(255, 190, 65, 0.42);
+    cursor: pointer;
+    animation: gift-breathe 1.8s ease-in-out infinite;
+}
+
+#magic-toast {
+    position: fixed;
+    top: 82px;
+    left: 50%;
+    z-index: 240;
+    max-width: calc(100vw - 32px);
+    padding: 10px 18px;
+    color: #fff0bd;
+    font-size: 13px;
+    text-align: center;
+    border: 1px solid rgba(255, 220, 140, 0.35);
+    border-radius: 999px;
+    background: rgba(8, 14, 25, 0.88);
+    box-shadow: 0 8px 28px rgba(0, 0, 0, 0.35);
+    opacity: 0;
+    pointer-events: none;
+    transform: translate(-50%, -10px);
+    transition: opacity 0.25s, transform 0.25s;
+}
+#magic-toast.show { opacity: 1; transform: translate(-50%, 0); }
+
+@keyframes gift-breathe {
+    50% { transform: translateY(-4px); box-shadow: 0 9px 32px rgba(255, 190, 65, 0.58); }
+}
+
+@media (max-width: 820px) {
+    .magic-card { padding: 23px 18px; }
+    #gift-inbox { right: 12px; bottom: 82px; font-size: 12px; }
+    #magic-toast { top: 58px; font-size: 12px; }
 }

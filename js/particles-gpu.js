@@ -48,7 +48,8 @@ const vertexShader = /* glsl */ `
 
     uniform float uTime;
     uniform float uMorph;       // 0=树 1=铺满（散开）
-    uniform float uShape;       // 形态：0=树 1=云 2=花环 3=爱心
+    uniform float uShape;       // 形态：0=树 1=云 2=花环 3=爱心 4=散开
+    uniform float uShapePrev;   // 上一个形态（过渡起点）
     uniform float uShapeBlend;  // 形态过渡进度 0..1
     uniform float uPhotoDim;    // 照片放大时粒子压暗（0=隐藏 1=正常）
     uniform float uRotate;      // 整体自转角
@@ -70,6 +71,15 @@ const vertexShader = /* glsl */ `
         return c * cosA + cross(k, c) * sin(angle) + k * dot(k, c) * (1.0 - cosA);
     }
 
+    /** 按形态编号取该粒子在对应形态下的位置 */
+    vec3 particleShape(float sh, float morph) {
+        if (sh < 0.5) return mix(aTree, aScatter, morph);
+        if (sh < 1.5) return aCloud;
+        if (sh < 2.5) return aRing;
+        if (sh < 3.5) return aHeart;
+        return aScatter;
+    }
+
     void main() {
         /**
          * ---------- 形态选择 ----------
@@ -89,18 +99,12 @@ const vertexShader = /* glsl */ `
          * 3 = 爱心
          * 4 = 散开（均匀铺满全屏，和星光云不同）
          */
-        vec3 shapePos;
-        if (uShape < 0.5) {
-            shapePos = mix(aTree, aScatter, uMorph);
-        } else if (uShape < 1.5) {
-            shapePos = aCloud;
-        } else if (uShape < 2.5) {
-            shapePos = aRing;
-        } else if (uShape < 3.5) {
-            shapePos = aHeart;
-        } else {
-            // 4 = 散开
-            shapePos = aScatter;
+        vec3 shapePos = particleShape(uShape, uMorph);
+        // 形态切换：从上一个形态位置平滑飞到新形态位置（而不是瞬间跳变）
+        if (uShapeBlend < 0.999) {
+            vec3 prevPos = particleShape(uShapePrev, uMorph);
+            float k = uShapeBlend * uShapeBlend * (3.0 - 2.0 * uShapeBlend);
+            shapePos = mix(prevPos, shapePos, k);
         }
 
         vec3 pOut = shapePos;
@@ -280,6 +284,7 @@ const vertexShader = /* glsl */ `
  * ============================================================ */
 
 const fragmentShader = /* glsl */ `
+    uniform float uShowPulse;
     varying vec3  vColor;
     varying float vAlpha;
     varying float vKind;
@@ -339,7 +344,7 @@ const fragmentShader = /* glsl */ `
         // 闪耀脉冲时额外提亮（幅度收小，避免脉冲瞬间过曝）
         col += vColor * vShine * 0.45;
 
-        gl_FragColor = vec4(col, clamp(alpha, 0.0, 1.0));
+        gl_FragColor = vec4(col * (1.0 + uShowPulse * 0.55), clamp(alpha, 0.0, 1.0));
     }
 `;
 
@@ -486,7 +491,7 @@ function createLayer({ count, kind, colorFn, treeFn }) {
          */
         // 花环：约 55% 粒子构成圆环，其余散开
         {
-            const inRing = Math.random() < 0.42;
+            const inRing = Math.random() < 0.62;
             if (inRing) {
                 /**
                  * 花环：**环面（甜甜圈）**。
@@ -498,8 +503,8 @@ function createLayer({ count, kind, colorFn, treeFn }) {
                  */
                 const theta = Math.random() * TAU;   // 绕主圆的角度
                 const phi = Math.random() * TAU;     // 绕管截面的角度
-                const R = 11;                        // 主半径
-                const r = 2.4;                       // 管半径
+                const R = 10;                        // 主半径
+                const r = 1.9;                       // 管半径（更细一点，轮廓更清楚）
 
                 // 环面参数方程
                 const cx = (R + r * Math.cos(phi)) * Math.cos(theta);
@@ -540,23 +545,28 @@ function createLayer({ count, kind, colorFn, treeFn }) {
         }
 
         /**
-         * 爱心：参数方程 x=16sin³t, y=13cos t-5cos2t-2cos3t-cos4t
-         *
-         * 同样只让约 60% 粒子构成心形轮廓，其余散开。
+         * 爱心：用隐式方程 (x²+y²-1)³ - x²y³ ≤ 0 的内部做「实心大爱心」。
+         * 之前只有 30% 粒子描一圈线，又细又稀，根本看不出来；
+         * 现在 72% 粒子用拒绝采样均匀填满整个心形，并放大到约 2/3 屏高。
          */
         {
-            const inHeart = Math.random() < 0.30;
+            const inHeart = Math.random() < 0.72;
             if (inHeart) {
-                const t = Math.random() * TAU;
-                const hx = 16 * Math.pow(Math.sin(t), 3);
-                const hy = 13 * Math.cos(t) - 5 * Math.cos(2 * t) - 2 * Math.cos(3 * t) - Math.cos(4 * t);
-                const scale = 0.52;
-                const jitter = 0.30;
-                aHeart[i3] = hx * scale + (Math.random() - 0.5) * jitter;
-                aHeart[i3 + 1] = hy * scale + (Math.random() - 0.5) * jitter;
-                aHeart[i3 + 2] = (Math.random() - 0.5) * 1.4;
+                const scale = 9.5;
+                let hx = 0;
+                let hy = 0;
+                for (let k = 0; k < 40; k++) {
+                    const x = (Math.random() * 2 - 1) * 1.28;
+                    const y = (Math.random() * 2 - 1) * 1.28;
+                    const a = x * x + y * y - 1;
+                    if (a * a * a - x * x * y * y * y <= 0) { hx = x; hy = y; break; }
+                }
+                const jitter = 0.045;
+                aHeart[i3] = (hx + (Math.random() - 0.5) * jitter) * scale;
+                aHeart[i3 + 1] = (hy + (Math.random() - 0.5) * jitter) * scale + 1.2;
+                aHeart[i3 + 2] = (Math.random() - 0.5) * 2.4;
             } else {
-                const bgR = 40 + Math.random() * 20;
+                const bgR = 46 + Math.random() * 24;
                 const bgT = Math.random() * TAU;
                 const bgP = Math.acos(2 * Math.random() - 1);
                 aHeart[i3] = bgR * Math.sin(bgP) * Math.cos(bgT);
@@ -613,6 +623,9 @@ function createLayer({ count, kind, colorFn, treeFn }) {
             uDrift: { value: new THREE.Vector3(0.12, 0.18, 0.12) },
             uStarBoost: { value: 0 },
             uColorCycle: { value: 0 },
+            uShapePrev: { value: 0 },
+            uShapeBlend: { value: 1 },
+            uShowPulse: { value: 0 },
         },
         transparent: true,
         depthWrite: false,
@@ -1003,7 +1016,7 @@ export function particleGroup() {
 }
 
 /** 每帧更新 uniform（CPU 只做这一件事）。 */
-export function updateParticleUniforms({ time, morph, rotate, pixelRatio, starBoost = 0, colorCycle = 0, shape = 0, photoDim = 1 }) {
+export function updateParticleUniforms({ time, morph, rotate, pixelRatio, starBoost = 0, colorCycle = 0, shape = 0, shapePrev = 0, shapeBlend = 1, photoDim = 1, showPulse = 0 }) {
     for (let i = 0; i < layers.length; i++) {
         const u = layers[i].material.uniforms;
         u.uTime.value = time;
@@ -1013,7 +1026,10 @@ export function updateParticleUniforms({ time, morph, rotate, pixelRatio, starBo
         u.uStarBoost.value = starBoost;
         u.uColorCycle.value = colorCycle;
         u.uShape.value = shape;
+        u.uShapePrev.value = shapePrev;
+        u.uShapeBlend.value = shapeBlend;
         u.uPhotoDim.value = photoDim;
+        u.uShowPulse.value = showPulse;
     }
 }
 

@@ -7,7 +7,7 @@
     <meta name="description" content="用照片和手势点亮的 3D 圣诞树：握拳聚树、张手炸开、双手满天、捏手指控制旋转。Three.js + MediaPipe。">
     <meta name="theme-color" content="#02040c">
 
-    <link rel="stylesheet" href="css/style.css">
+    <link rel="stylesheet" href="css/style.css?v=11">
 
     <script type="importmap">
     {
@@ -50,11 +50,12 @@
         <div class="start-inner">
             <div class="start-en">MERRY CHRISTMAS</div>
             <h1 class="start-title">一棵能挂照片的圣诞树</h1>
-            <p class="start-sub">用手势点亮它 · 挂上你自己的照片</p>
+            <p class="start-sub">开始后即可用手势控制形态 · 挂上你自己的照片</p>
 
             <ul class="start-guide">
                 <li><span>🤏</span><b>左手捏合</b><i>放大看照片</i></li>
-                <li><span>✌️</span><b>右手 2/3/4 指</b><i>星云 / 花环 / 爱心</i></li>
+                <li><span>☝️</span><b>伸 1 根食指</b><i>散开铺满 · 满天星</i></li>
+                <li><span>✌️</span><b>右手 2/3/4 指</b><i>爱心 / 花环 / 星云</i></li>
                 <li><span>🖐️</span><b>双手张开</b><i>星光散开</i></li>
                 <li><span>✊</span><b>握拳</b><i>聚成圣诞树</i></li>
             </ul>
@@ -101,6 +102,22 @@
                     <span class="vol-icon">🔈</span>
                     <input id="music-vol" class="music-vol" type="range" min="0" max="1" step="0.05" aria-label="音量">
                     <em id="music-name"></em>
+                </div>
+            </div>
+
+            <!-- 圣诞魔法 -->
+            <div class="panel-section magic-section">
+                <span class="panel-label">圣诞魔法</span>
+                <div class="btn-group">
+                    <button class="upload-btn" id="wish-btn" type="button" title="把愿望变成流星">
+                        <span class="btn-icon">🌠</span><span class="btn-text">许个愿</span>
+                    </button>
+                    <button class="upload-btn" id="show-btn" type="button" title="约30秒的音乐灯光秀">
+                        <span class="btn-icon">✨</span><span class="btn-text">音乐灯光秀</span>
+                    </button>
+                    <button class="upload-btn" id="fireworks-btn" type="button" title="12秒爱心与星星烟花秀">
+                        <span class="btn-icon">🎆</span><span class="btn-text">烟花秀</span>
+                    </button>
                 </div>
             </div>
 
@@ -227,11 +244,16 @@
             <h2>用手势控制这棵树</h2>
             <ul class="gesture-list">
                 <li><span class="gesture-emoji">🤏</span><strong>捏合</strong><span>拇指食指捏在一起 → 放大看照片（不用松手）</span></li>
-                <li><span class="gesture-emoji">✌️</span><strong>伸 2 指</strong><span>星光云</span></li>
-                <li><span class="gesture-emoji">🤟</span><strong>伸 3 指</strong><span>圣诞花环</span></li>
-                <li><span class="gesture-emoji">🖖</span><strong>伸 4 指</strong><span>爱心</span></li>
+                <li><span class="gesture-emoji">☝️</span><strong>伸 1 指</strong><span>散开铺满 · 满天星</span></li>
+                <li><span class="gesture-emoji">✌️</span><strong>伸 2 指</strong><span>爱心</span></li>
+                <li><span class="gesture-emoji">🤟</span><strong>伸 3 指</strong><span>圣诞花环（拇指也张开，避免与剪刀手混淆）</span></li>
+                <li><span class="gesture-emoji">🖖</span><strong>伸 4 指</strong><span>星光云</span></li>
                 <li><span class="gesture-emoji">✊</span><strong>握拳</strong><span>聚成圣诞树</span></li>
                 <li><span class="gesture-emoji">🖐️</span><strong>双手张开</strong><span>星光铺满全屏</span></li>
+                <li><span class="gesture-emoji">🌠</span><strong>圣诞魔法</strong><span>点「许个愿」放飞流星；点「音乐灯光秀」看烟花表演</span></li>
+                <li><span class="gesture-emoji">🎁</span><strong>空投礼物</strong><span>圣诞老人飞过时投下礼盒，落地后点礼盒或「礼物待拆」打开</span></li>
+                <li><span class="gesture-emoji">🎆</span><strong>烟花秀</strong><span>点「烟花秀」看爱心、星星烟花和圣诞祝福</span></li>
+                <li><span class="gesture-emoji">☃️</span><strong>圣诞小伙伴</strong><span>点树下的雪人、企鹅、小狐狸，它们会鞠躬、滑行和跳舞</span></li>
                 <li><span class="gesture-emoji">⛶</span><strong>全屏相册</strong><span>按 F 或点「全屏播放」，整屏显示照片，ESC 退出</span></li>
             </ul>
             <p class="onboarding-note">
@@ -241,6 +263,33 @@
         </div>
     </div>
 
+    <!-- 圣诞魔法：许愿、礼物与提示 -->
+    <div id="wish-dialog" class="magic-modal" hidden>
+        <form id="wish-form" class="magic-card wish-card">
+            <div class="magic-card-icon">🌠</div>
+            <h2>把一个愿望交给星空</h2>
+            <p>愿望会化作流星，最后停在圣诞树旁发光。</p>
+            <input id="wish-input" type="text" maxlength="30" autocomplete="off" placeholder="例如：希望我们永远开心" aria-label="你的愿望">
+            <div class="magic-card-actions">
+                <button id="wish-cancel" class="upload-btn" type="button">再想想</button>
+                <button class="upload-btn magic-primary" type="submit">放飞愿望</button>
+            </div>
+        </form>
+    </div>
+
+    <div id="gift-modal" class="magic-modal" hidden>
+        <div class="magic-card gift-card">
+            <button id="gift-close" class="magic-close" type="button" aria-label="关闭">×</button>
+            <div class="magic-card-icon">🎁</div>
+            <h2>圣诞老人送来的惊喜</h2>
+            <img id="gift-photo" alt="圣诞回忆">
+            <p id="gift-message"></p>
+            <div class="gift-signature">Merry Christmas · 愿你平安喜乐</div>
+        </div>
+    </div>
+    <button id="gift-inbox" type="button" hidden>🎁 礼物待拆</button>
+    <div id="magic-toast" role="status" aria-live="polite"></div>
+
     <div id="webcam-wrapper">
         <video id="webcam" autoplay playsinline muted></video>
         <div id="hand-badge">—</div>
@@ -249,7 +298,7 @@
     </div>
 
     <script src="js/vendor/heic2any.min.js"></script>
-    <script type="module" src="js/main.js"></script>
+    <script type="module" src="js/main.js?v=23"></script>
     <!-- 形态切换栏（参考「拾光圣诞」的 4 形态设计） -->
     <nav id="shape-dock" aria-label="粒子形态">
         <button type="button" data-shape="0" class="selected"><span>♧</span>圣诞树</button>

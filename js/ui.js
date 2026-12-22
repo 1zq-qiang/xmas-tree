@@ -14,6 +14,7 @@ import { initTitle, setTitle, resetTitle, getTitleConfig } from './title.js';
 import { toggleSceneFullscreen, onSceneFullscreenChange } from './scene-fullscreen.js';
 import { bindShapeSink } from './gestures.js';
 import { FRAME_STYLES, frameStyleNames } from './frames.js';
+import { stopIntro } from './intro.js';
 
 const SEEN_KEY = 'grand-luxury-tree:onboarded';
 const PANEL_KEY = 'grand-luxury-tree:panel-collapsed';
@@ -295,6 +296,7 @@ function initShapeDock() {
  *  - 散开：粒子均匀铺满整个屏幕
  */
 export function setShape(shape) {
+    stopIntro();
     const s = Math.max(0, Math.min(4, Number(shape) || 0));
     STATE.shape = s;
     STATE.focusTarget = null;
@@ -740,6 +742,7 @@ function onKeyDown(e) {
 let focusCursor = 0;
 
 export function setMode(mode) {
+    stopIntro();
     // BURST 已合并进 SCATTER（散开和满天是同一个效果）
     if (mode === 'BURST') mode = 'SCATTER';
 

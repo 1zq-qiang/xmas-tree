@@ -10,20 +10,23 @@
  *  6. 渲染 + 后期
  */
 import { CONFIG, STATE, applyQuality } from './config.js';
-import { initScene, composer, controls, mainGroup, clock, renderer } from './scene.js';
+import { initScene, composer, controls, mainGroup, clock, renderer, camera, bloomPass } from './scene.js';
 import {
     createTree, updateStar, updateGifts, updateGroundGlow,
     setStarBoost, updateStarPixelRatio, applyTheme, setStarVisible,
 } from './tree.js';
 import { initSky, updateSky } from './sky.js';
+import { initFestive, updateFestive } from './festive.js?v=9';
 import { updateParticleUniforms, MORPH_TARGET } from './particles-gpu.js';
 import { initPhotos, loadInitialPhotos, updatePhotoBubbles, sortedPhotoParticles } from './photos.js';
-import { initGestures, bindSpinControl, bindPhotoPinch } from './gestures.js';
+import { initGestures, bindSpinControl, bindPhotoPinch } from './gestures.js?v=9';
 import { initUI, hideLoader, setStatus, onStartClick } from './ui.js';
 import { initDemo, isDemoMode, updateDemo } from './demo.js';
 import { initPerf, tickPerf } from './perf.js';
 import { initSceneFullscreen } from './scene-fullscreen.js';
 import { initTitle } from './title.js';
+import { initMagic, updateMagic, getLightShowState } from './magic.js?v=6';
+import { startIntro, updateIntro } from './intro.js';
 
 /* ---- 渲染循环状态（模块级，避免每帧分配） ---- */
 let morph = 0;              // 当前形态值 0=树 1=铺满
@@ -32,6 +35,9 @@ let rotateAccum = 0;        // 累计自转角
 let starBoostPhase = 0;     // 螺旋到达顶部的相位
 let colorCycle = 0;         // 旋转变色的色相进度（0..1 循环）
 let photoDim = 1;           // 照片放大时粒子压暗（1=正常 0=隐藏）
+let lastShape = 0;          // 上一帧的形态编号（检测切换用）
+let prevShape = 0;          // 形态过渡的起点形态
+let shapeBlend = 1;         // 形态过渡进度 0→1（约 0.5 秒完成）
 
 function boot() {
     const tier = applyQuality();
@@ -46,6 +52,8 @@ function boot() {
     initScene();
     createTree();
     initSky(mainGroup.parent || mainGroup);   // 星空挂在 scene 上，不随树转
+    initFestive(mainGroup.parent || mainGroup); // 飘雪 + 圣诞老人雪橇（同样挂在 scene 上）
+    initMagic({ parent: mainGroup.parent || mainGroup, camera, renderer });
     initPhotos();
     initSceneFullscreen();     // 场景全屏（圣诞树占满屏幕）
     initTitle();
@@ -70,6 +78,7 @@ function boot() {
     if (isDemoMode()) return;
 
     onStartClick(async () => {
+        // 已关闭进场自动演示：点开始后直接由手势/按钮控制
         setStatus('正在加载手势模型…');
         const ok = await initGestures();
         if (!ok) console.info('[tree] 手势不可用：鼠标拖拽/双指缩放/按钮都能玩');
@@ -100,7 +109,9 @@ function animate() {
     const dt = Math.min(clock.getDelta(), 0.1);
     const time = clock.elapsedTime;
     const pr = renderer.getPixelRatio();
+    const lightShow = getLightShowState();
 
+    updateIntro(dt);
     updateDemo(dt, pickRandomPhoto);
 
     // ---------- 形态平滑逼近（帧率无关） ----------
@@ -122,6 +133,17 @@ function animate() {
     const targetMorph = STATE.shape === 0 && STATE.mode !== 'FOCUS' ? 0 : 1;
     morph += (targetMorph - morph) * (1 - Math.exp(-3.4 * dt));
 
+    // ---------- 形态切换过渡（粒子从旧形态平滑飞到新形态） ----------
+    if (STATE.shape !== lastShape) {
+        prevShape = lastShape;
+        lastShape = STATE.shape;
+        shapeBlend = 0;
+    }
+    if (shapeBlend < 1) {
+        shapeBlend += (1 - shapeBlend) * (1 - Math.exp(-7.0 * dt));
+        if (shapeBlend > 0.995) shapeBlend = 1;
+    }
+
     // ---------- 旋转 ----------
     updateRotation(dt);
 
@@ -135,7 +157,8 @@ function animate() {
     const spiralPhase = (rotateAccum * CONFIG.particles.spiralTurns) / (Math.PI * 2);
     const pulse = Math.max(0, Math.sin(spiralPhase * Math.PI * 2));
     starBoostPhase = Math.pow(pulse, 6);
-    setStarBoost(starBoostPhase * (1 - morph * 0.7));
+    setStarBoost(Math.max(starBoostPhase * (1 - morph * 0.7), lightShow.pulse));
+    if (bloomPass) bloomPass.strength = CONFIG.bloom.strength + lightShow.pulse * 0.5;
 
     /**
      * ---------- 旋转变色 ----------
@@ -171,7 +194,10 @@ function animate() {
         starBoost: starBoostPhase,
         colorCycle,
         shape: STATE.shape,
+        shapePrev: prevShape,
+        shapeBlend,
         photoDim,
+        showPulse: lightShow.pulse,
     });
 
     // ---------- 其它系统 ----------
@@ -186,7 +212,10 @@ function animate() {
      * 照片放大（FOCUS）时：背景星空 / 流星 / 微尘 全部隐藏，
      * 保证照片里没有星点、没有流星，画面干净。
      */
-    updateSky(time, dt, pr, morph, STATE.mode === 'FOCUS');
+    updateSky(time, dt, pr, morph, STATE.mode === 'FOCUS' || lightShow.fireworks);
+    // 飘雪常驻；圣诞老人每约 26 秒横穿夜空一次
+    updateFestive(time, dt, pr, STATE.mode === 'FOCUS');
+    updateMagic(time, dt, pr, STATE.mode === 'FOCUS');
 
     controls.update();
     composer.render();
@@ -216,7 +245,7 @@ function updateRotation(dt) {
      *
      * 速度 0.18 rad/s ≈ 每 35 秒转一圈，慢到不打扰，但画面是活的。
      */
-    const baseSpin = STATE.mode === 'TREE' ? 0.18 : 0.12;
+    const baseSpin = getLightShowState().active ? 0.68 : STATE.mode === 'TREE' ? 0.18 : 0.12;
 
     // 惯性衰减
     spinVelocity *= Math.exp(-CONFIG.gestures.pinchInertia * dt);

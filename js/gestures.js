@@ -9,19 +9,21 @@
  *  - 防抖：连续 N 帧同一结果才真正切状态，避免闪一下就乱跳
  *  - 整块都是「锦上添花」：没摄像头/被墙/加载失败都只影响手势，场景照常渲染
  */
-import { FilesetResolver, HandLandmarker } from '@mediapipe/tasks-vision';
+import { FilesetResolver, GestureRecognizer } from '@mediapipe/tasks-vision';
 import { CONFIG, STATE, setStateMode } from './config.js';
+import { isIntroActive } from './intro.js';
 import { setStatus, setDebug, setMode } from './ui.js';
 import { drawHands, initHandOverlay } from './hand-overlay.js';
 
 const WASM_PATH = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.3/wasm';
-const MODEL_PATH = './vendor/mediapipe/hand_landmarker.task';
-/** 同一份模型的第二来源：GitHub Pages 对大文件限速到 ~200s，jsDelivr 只要几秒 */
+/** 官方训练好的手势分类模型（自带 Victory / Closed_Fist / Open_Palm / Pointing_Up 等） */
+const MODEL_PATH = './vendor/mediapipe/gesture_recognizer.task';
+/** 第二来源：MediaPipe 官方模型库（Google Storage） */
 const MODEL_CDN =
-    'https://cdn.jsdelivr.net/gh/linxie654-netizen/xmas-tree@main/vendor/mediapipe/hand_landmarker.task';
+    'https://storage.googleapis.com/mediapipe-models/gesture_recognizer/gesture_recognizer/float16/latest/gesture_recognizer.task';
 
 const DOWNLOAD_TIMEOUT = 150000;
-const MODEL_CACHE_NAME = 'xmas-hand-model-v1';
+const MODEL_CACHE_NAME = 'xmas-gesture-model-v1';
 
 const MODE_LABEL = {
     TREE: '✊ 握拳 · 聚成圣诞树',
@@ -52,9 +54,9 @@ let lastDetectAt = 0;
 const trackers = [];
 const TRACKER_TTL = 400;      // ms：超过这么久没匹配到就丢弃
 const TRACKER_MATCH_DIST = 0.35; // 归一化坐标下，两帧手掌距离小于它算同一只手
-const COUNT_MEDIAN_LEN = 7;   // 四指计数中位滤波窗口
-const GESTURE_VOTE_FRAMES = 3; // 手势标签连续一致这么多帧才更新
-const SIDE_LATCH_FRAMES = 12;  // 左右手标签要连续这么多帧相反才改判
+const COUNT_MEDIAN_LEN = 5;   // 四指计数中位滤波窗口
+const GESTURE_VOTE_FRAMES = 2; // 手势标签连续一致这么多帧才更新
+const SIDE_LATCH_FRAMES = 8;   // 左右手标签要连续这么多帧相反才改判
 
 /** 指数滑动平均：prev 为空时直接取 cur */
 function ema(prev, cur, alpha) {
@@ -83,7 +85,7 @@ function acquireTracker(x, y, now) {
     }
     const t = {
         x, y, lastSeen: now, used: true,
-        ratios: null, flags: null, countHist: [],
+        ratios: null, flags: null, countHist: [], vHist: [],
         gesture: null, candGesture: null, candCount: 0,
         pinchS: null, indexS: null, thumbS: null, pinchLatch: false,
         side: null, sideCand: null, sideCandCount: 0,
@@ -290,19 +292,24 @@ export async function toggleCamera() {
 
 async function createLandmarker(vision, buffer) {
     const base = buffer ? { modelAssetBuffer: buffer } : { modelAssetPath: MODEL_PATH };
+    const opts = {
+        runningMode: 'VIDEO',
+        numHands: 2, // 双手满天需要两只手
+        minHandDetectionConfidence: 0.5,
+        minHandPresenceConfidence: 0.5,
+        minTrackingConfidence: 0.5,
+    };
     try {
-        return await HandLandmarker.createFromOptions(vision, {
+        return await GestureRecognizer.createFromOptions(vision, {
+            ...opts,
             baseOptions: { ...base, delegate: 'GPU' },
-            runningMode: 'VIDEO',
-            numHands: 2, // 双手满天需要两只手
         });
     } catch (err) {
         console.warn('[tree] GPU 推理不可用，退回 CPU', err);
         setStatus('GPU 不可用，改用 CPU 识别…');
-        return HandLandmarker.createFromOptions(vision, {
+        return GestureRecognizer.createFromOptions(vision, {
+            ...opts,
             baseOptions: { ...base, delegate: 'CPU' },
-            runningMode: 'VIDEO',
-            numHands: 2,
         });
     }
 }
@@ -401,36 +408,13 @@ async function loadModelBuffer() {
         return bytes;
     };
 
-    const maxGot = () => {
-        let got = 0;
-        progress.forEach((p) => { got = Math.max(got, p.got); });
-        return got;
-    };
-
-    let localStarted = null;
-    const startLocal = () => {
-        if (!localStarted) {
-            console.info('[tree] 启用同源副本下载手势模型');
-            localStarted = download('本机', MODEL_PATH);
-        }
-        return localStarted;
-    };
-
-    const primary = download('jsDelivr', MODEL_CDN).catch(async (err) => {
-        console.warn('[tree] jsDelivr 下载失败，改用同源副本', err);
-        return startLocal();
-    });
-
-    const slowStart = new Promise((resolve) => {
-        setTimeout(async () => {
-            if (maxGot() >= 600 * 1024) return;
-            resolve(await startLocal());
-        }, 12000);
-    });
-
     const timer = setTimeout(() => controllers.forEach((c) => c.abort()), DOWNLOAD_TIMEOUT);
     try {
-        const bytes = await Promise.any([primary, slowStart]);
+        // 优先用同源本地模型（秒开），本地没有时再走官方 CDN
+        const bytes = await download('本机', MODEL_PATH).catch(async (err) => {
+            console.warn('[tree] 本机模型下载失败，改用官方 CDN', err);
+            return download('CDN', MODEL_CDN);
+        });
         controllers.forEach((c) => c.abort());
         setStatus('手势模型下载完成，正在初始化…');
         await writeModelCache(bytes);
@@ -527,7 +511,7 @@ function predictWebcam() {
     lastVideoTime = video.currentTime;
 
     try {
-        const result = handLandmarker.detectForVideo(video, now);
+        const result = handLandmarker.recognizeForVideo(video, now);
 
         // 画手部骨架（在预览窗上叠加，方便看识别准不准）
         drawHands(result.landmarks, result.handedness ? result.handedness.map((h) => h[0]?.categoryName) : null);
@@ -552,7 +536,7 @@ function predictWebcam() {
  *
  * 手势规格参考「拾光圣诞」：
  *  - 左手捏住/松开 → 放大/收回照片
- *  - 右手伸 1/2/3/4 指 → 圣诞树/星光云/圣诞花环/爱心
+ *  - 右手伸 1/2/3/4 指 → 散开/爱心/圣诞花环/星光云
  *  - 双掌拉开/双手合十 → 展开/收回圣诞树
  *
  * 关键改进：识别左右手 + 数手指，让「看照片」和「切形态」不冲突。
@@ -575,6 +559,38 @@ export function processGestures(result) {
 
         // 每只手一个跟踪器：按手掌位置就近匹配，平滑 / 迟滞 / 投票都记在它身上
         const tr = acquireTracker(middleMCP.x, middleMCP.y, nowMs);
+
+        /**
+         * ★ 官方训练好的手势分类结果（GestureRecognizer）。
+         * categoryName 可能是：Victory / Closed_Fist / Open_Palm / Pointing_Up /
+         * Thumb_Up / Thumb_Down / ILoveYou / None。
+         * 这里做「连续 2 帧一致才采信、丢 4 帧才清除」的防抖，
+         * 比单帧分类稳得多；只有置信度 >= 0.55 才要。
+         */
+        const gList = result.gestures && result.gestures[hi];
+        const topG = gList && gList[0];
+        const rawMp = topG && topG.categoryName && topG.categoryName !== 'None' ? topG.categoryName : null;
+        const rawMpScore = topG ? topG.score : 0;
+        if (rawMp && rawMpScore >= 0.55) {
+            tr.mpMiss = 0;
+            if (tr.mpCand === rawMp) tr.mpCandCount = (tr.mpCandCount || 0) + 1;
+            else { tr.mpCand = rawMp; tr.mpCandCount = 1; }
+            if (!tr.mpGesture || tr.mpCandCount >= 2) {
+                tr.mpGesture = rawMp;
+                tr.mpScore = rawMpScore;
+            }
+        } else {
+            tr.mpCand = null;
+            tr.mpCandCount = 0;
+            const miss = (tr.mpMiss || 0) + 1;
+            tr.mpMiss = miss;
+            if (miss >= 4) {
+                tr.mpGesture = null;
+                tr.mpScore = 0;
+            }
+        }
+        const mpGesture = tr.mpGesture || null;
+        const mpScore = tr.mpScore || 0;
 
         /**
          * 手指伸直判定 —— 改用「关节链长度比」而不是「指尖到手腕距离」。
@@ -629,7 +645,7 @@ export function processGestures(result) {
          * 单帧跳变会被平滑压掉一半，阈值附近来回抖时沿用上一帧的状态。
          */
         if (!tr.ratios) tr.ratios = ratios.slice();
-        else for (let i = 0; i < 5; i++) tr.ratios[i] = ema(tr.ratios[i], ratios[i], 0.5);
+        else for (let i = 0; i < 5; i++) tr.ratios[i] = ema(tr.ratios[i], ratios[i], 0.6);
 
         if (!tr.flags) {
             tr.flags = tr.ratios.map((r, i) => r < (i === 0 ? 1.22 : 1.28));
@@ -642,6 +658,40 @@ export function processGestures(result) {
             return tr.flags[i]; // 中间地带：沿用上一帧
         });
         tr.flags = extendedFlags.slice();
+
+        /**
+         * 剪刀手专用识别（✌️ → 爱心）。
+         * 不再要求系统必须把四指数成准确的 2：无名指/小指只要还收在掌心，
+         * 即使偶尔被误判为伸直，也不会破坏剪刀手结论。
+         * 最近 3 帧里有 2 帧满足就确认，兼顾灵敏度与抗抖。
+         */
+        const indexReach = dist2(0, 8) / handSize;
+        const middleReach = dist2(0, 12) / handSize;
+        const ringReach = dist2(0, 16) / handSize;
+        const pinkyReach = dist2(0, 20) / handSize;
+        const victoryRaw =
+            tr.ratios[1] < 1.45 && tr.ratios[2] < 1.55 &&
+            indexReach > 1.30 && middleReach > 1.35 &&
+            pinkyReach < 1.80 &&
+            (ringReach < 1.72 || ringReach < middleReach * 0.95);
+        if (!tr.vHist) tr.vHist = [];
+        tr.vHist.push(victoryRaw);
+        if (tr.vHist.length > 3) tr.vHist.shift();
+        // 锁存：连续 2 帧满足就锁定爱心；连续 6 帧不满足才解锁，避免爱心/花环来回闪
+        const victoryHit = tr.vHist.length >= 2 && tr.vHist.filter(Boolean).length >= 2;
+        if (victoryHit) {
+            tr.victoryMiss = 0;
+            tr.victoryHits = (tr.victoryHits || 0) + 1;
+        } else {
+            tr.victoryHits = 0;
+            tr.victoryMiss = (tr.victoryMiss || 0) + 1;
+        }
+        if (!tr.victoryLatch) {
+            if (tr.victoryHits >= 2) tr.victoryLatch = true;
+        } else if (tr.victoryMiss >= 6) {
+            tr.victoryLatch = false;
+        }
+        const victory = Boolean(tr.victoryLatch);
 
         /**
          * 抗抖二：最近 7 帧中位滤波（每只手各自一份历史，双手不互相串）。
@@ -756,9 +806,9 @@ export function processGestures(result) {
          * 三个量都先做指数平滑；进入捏合用严格阈值，退出用宽松阈值，
          * 中间地带保持原状态，避免「捏住时一会算捏、一会算握拳」。
          */
-        tr.pinchS = ema(tr.pinchS, pinchRatio, 0.45);
-        tr.indexS = ema(tr.indexS, indexTipDist, 0.45);
-        tr.thumbS = ema(tr.thumbS, thumbReach, 0.45);
+        tr.pinchS = ema(tr.pinchS, pinchRatio, 0.55);
+        tr.indexS = ema(tr.indexS, indexTipDist, 0.55);
+        tr.thumbS = ema(tr.thumbS, thumbReach, 0.55);
         if (!tr.pinchLatch) {
             if (tr.pinchS < 0.26 && tr.indexS > 0.95 && tr.thumbS > 0.76) tr.pinchLatch = true;
         } else if (tr.pinchS > 0.33 || tr.indexS < 0.86 || tr.thumbS < 0.66) {
@@ -816,8 +866,9 @@ export function processGestures(result) {
             pinchRatio: tr.pinchS ?? pinchRatio,
             pinchRaw: pinchRatio, pinchingRaw,
             // 拇指伸展同样用平滑值，避免在「散开 / 4 指」的 0.80 阈值附近来回跳
-            gesture, side, fingerCount, fourFingerCount, thumbSpread,
+            gesture, side, fingerCount, fourFingerCount, thumbSpread, victory,
             thumbReach: tr.thumbS ?? thumbReach,
+            mpGesture, mpScore,
         });
     }
 
@@ -885,7 +936,7 @@ export function processGestures(result) {
      */
     const dbgParts = hands.map((h) => {
         const sideTxt = h.side === 'right' ? 'R' : h.side === 'left' ? 'L' : '?';
-        return `${sideTxt}${h.fingerCount}指[${h.gesture}]`;
+        return `${sideTxt}${h.fingerCount}指[${h.gesture}]${h.mpGesture ? `<${h.mpGesture}:${(h.mpScore || 0).toFixed(2)}>` : ''}`;
     });
     setDebug(
         `${dbgParts.join(' ')} · 拇张${(active.thumbSpread ?? 0).toFixed(2)} · pinch ${(active.pinchRaw ?? 0).toFixed(2)} · ` +
@@ -909,7 +960,8 @@ export function processGestures(result) {
         candidateFrames = 1;
     }
 
-    if (candidateFrames >= CONFIG.gestures.confirmFrames) {
+    const neededFrames = wanted === 'SHAPE3' ? 2 : CONFIG.gestures.confirmFrames;
+    if (candidateFrames >= neededFrames) {
         applyMode(wanted);
         candidateFrames = 0;
     }
@@ -921,7 +973,7 @@ export function processGestures(result) {
 /** 更新摄像头预览上的手势角标 */
 function updateHandBadge(hands, active) {
     const el = document.getElementById('hand-badge');
-    if (!el) return;
+    if (!el || isIntroActive()) return;
 
     if (!hands.length) {
         el.textContent = '无手';
@@ -945,13 +997,23 @@ function updateHandBadge(hands, active) {
     if (h.gesture === 'PINCH') {
         icon = '🤏';
         label = '捏合';
-    } else if (h.fourFingerCount <= 1) {
-        /**
-         * 四指全收 → 握拳。
-         * 1 指也归成握拳（用户要求「不要 1 指」）。
-         */
+    } else if (h.mpGesture === 'Victory' && h.fourFingerCount <= 2) {
+        // 官方分类器识别到剪刀手
+        icon = '✌';
+        label = '2指 · 爱心';
+        canSwitch = true;
+    } else if (h.fourFingerCount <= 0) {
+        // 四指全收 → 握拳
         icon = '✊';
         label = '握拳';
+    } else if (h.fourFingerCount === 1) {
+        // 伸 1 根食指 → 散开铺满
+        icon = '☝';
+        label = '1指 · 散开';
+    } else if (isVictoryHand(h)) {
+        icon = '✌';
+        label = '2指 · 爱心';
+        canSwitch = true;
     } else {
         const fc = h.fourFingerCount;
         // 和 decideMode 用同一套判定
@@ -962,8 +1024,9 @@ function updateHandBadge(hands, active) {
             label = '5指 散开';
         } else if (fc >= 2) {
             const icons = { 2: '✌', 3: '🤟', 4: '🖖' };
+            const names = { 2: '爱心', 3: '花环', 4: '星光云' };
             icon = icons[fc] ?? '🖐';
-            label = `${fc}指`;
+            label = `${fc}指 · ${names[fc]}`;
             canSwitch = true;
         } else {
             icon = '🖐';
@@ -997,12 +1060,30 @@ function resetCandidate() {
  *   左手捏合 → 放大照片（不松手也一直放大）
  *   右手握拳 → 聚成圣诞树
  *   右手五指张开 → 散开
- *   右手伸 1/2/3/4 指 → 树/星光云/花环/爱心
+ *   右手伸 1/2/3/4 指 → 散开/爱心/花环/星光云
  *
  * 左右手识别不稳时的兜底：
  * 如果所有手都是 side='unknown'（MediaPipe 没给标签），
  * 就退化成「任意手」模式，保证功能不失效。
  */
+function isVictoryHand(h) {
+    if (!h) return false;
+    // 官方手势分类器直接判为 Victory（剪刀手），最可靠；
+    // 但只有四指计数 <= 3 时才采信，避免「4 指星光云」被误判成爱心
+    // 只有四指计数 <= 2 时才采信官方 Victory，
+    // 避免「3 指花环 / 4 指星光云」被误判成爱心
+    if (h.mpGesture === 'Victory' && h.fourFingerCount <= 2) return true;
+    if (h.victory) return true;
+    // 两指（标准剪刀手）直接算爱心
+    if (h.fourFingerCount === 2) return true;
+    // 兜底：食指/中指伸着，小指和拇指收着时，即使被数成三指也按 ✌️ 处理
+    return h.fourFingerCount === 3 &&
+        (h.fingers?.[0] ?? 0) > 1.10 &&
+        (h.fingers?.[1] ?? 0) > 1.15 &&
+        (h.fingers?.[3] ?? 9) < 1.35 &&
+        (h.thumbReach ?? 9) < 1.25;
+}
+
 function decideMode(hands) {
     if (!hands.length) {
         // 手离开画面 → 如果在看照片，照片收回
@@ -1023,6 +1104,10 @@ function decideMode(hands) {
     const pinchHand = pinchCandidates.find((h) => h.gesture === 'PINCH');
     if (pinchHand) return 'FOCUS';
 
+    // 剪刀手放宽到任意一只手，避免左右手标签抖动时怎么比都没反应
+    const victoryHand = hands.find((h) => isVictoryHand(h));
+    if (victoryHand) return 'SHAPE3';
+
     /**
      * ---------- 右手（或兜底）判断形态 ----------
      */
@@ -1036,18 +1121,34 @@ function decideMode(hands) {
 
     if (h) {
         /**
-         * 握拳（0 指）→ 聚成圣诞树。
-         * 1 指不再单独做一个手势（用户要求「不要 1 指」）——
-         * 它和握拳是同一结果，也归到 TREE，这样不会和 2 指打架。
+         * 官方手势分类器优先（比数手指准）：
+         *   Pointing_Up（伸食指）→ 散开
+         *   Closed_Fist（握拳）  → 圣诞树
+         *   Open_Palm（张手）    → 散开（只在四指都伸时采信，避免干扰花环/星云）
+         *   Victory（剪刀手）    → 爱心（已在上面处理）
          */
-        if (h.fourFingerCount <= 1) return 'TREE';
+        if (h.mpGesture === 'Pointing_Up' && h.fourFingerCount <= 2) return 'SCATTER';
+        if (h.mpGesture === 'Closed_Fist' && h.fourFingerCount <= 1) return 'TREE';
+        if (h.mpGesture === 'Open_Palm' && h.fourFingerCount >= 4 && h.thumbReach > 0.80) return 'SCATTER';
+
+        /**
+         * 握拳（0 指）→ 聚成圣诞树。
+         * 伸 1 根食指 → 散开铺满（满天星，和张开手掌同一个效果，但更稳、不易误触）。
+         */
+        if (h.fourFingerCount <= 0) return 'TREE';
+        if (h.fourFingerCount === 1) return 'SCATTER';
+
+        // 剪刀手优先：即使无名指/小指偶尔被误数，也能稳定触发爱心
+        if (h.victory) return 'SHAPE3';
 
         // 五指张开 → 散开（四指全伸 + 拇指伸出）
         if (h.fourFingerCount === 4 && h.thumbReach > 0.80) return 'SCATTER';
 
-        // 伸 2~4 指 → 切图形（1 指已取消）
+        // 伸 2~4 指 → 切图形：2=爱心，3=花环，4=星光云
         const fc = h.fourFingerCount;
-        if (fc >= 2 && fc <= 4) return `SHAPE${fc}`;
+        if (fc === 2) return 'SHAPE3';
+        if (fc === 3) return 'SHAPE2';
+        if (fc === 4) return 'SHAPE1';
     }
 
     /**
@@ -1065,8 +1166,15 @@ function decideMode(hands) {
     return STATE.mode;
 }
 
-/** 手势代号 → 形态索引 */
-const SHAPE_BY_GESTURE = { SHAPE1: 0, SHAPE2: 1, SHAPE3: 2, SHAPE4: 3 };
+/**
+ * 手势代号 → 形态索引（必须和粒子着色器 / 底部按钮的编号一致）：
+ *   0 = 圣诞树  1 = 星光云  2 = 圣诞花环  3 = 爱心  4 = 散开
+ * 手势代号按「几指」命名：
+ *   SHAPE1 = 4 指 → 星光云(1)
+ *   SHAPE2 = 3 指 → 圣诞花环(2)
+ *   SHAPE3 = 2 指（✌️ 剪刀手）→ 爱心(3)
+ */
+const SHAPE_BY_GESTURE = { SHAPE1: 1, SHAPE2: 2, SHAPE3: 3 };
 /**
  * 应用手势判定结果。
  *
@@ -1084,6 +1192,8 @@ const SHAPE_BY_GESTURE = { SHAPE1: 0, SHAPE2: 1, SHAPE3: 2, SHAPE4: 3 };
  * 这样每个形态都有独立的 shape 值，不会互相覆盖。
  */
 function applyMode(mode) {
+    // 进场自动变形秀期间不抢形态，播放完后恢复手势控制
+    if (isIntroActive()) return;
     // ---------- 形态切换：SHAPE1..SHAPE4 ----------
     if (typeof mode === 'string' && mode.startsWith('SHAPE')) {
         const shape = SHAPE_BY_GESTURE[mode];
