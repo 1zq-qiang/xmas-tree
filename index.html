@@ -1,0 +1,262 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, maximum-scale=1.0, user-scalable=no">
+    <title>Merry Christmas · 手势圣诞树</title>
+    <meta name="description" content="用照片和手势点亮的 3D 圣诞树：握拳聚树、张手炸开、双手满天、捏手指控制旋转。Three.js + MediaPipe。">
+    <meta name="theme-color" content="#02040c">
+
+    <link rel="stylesheet" href="css/style.css">
+
+    <script type="importmap">
+    {
+        "imports": {
+            "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+            "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/",
+            "@mediapipe/tasks-vision": "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.3/+esm"
+        }
+    }
+    </script>
+</head>
+<body>
+
+    <!-- 加载遮罩 -->
+    <div id="loader">
+        <div class="spinner"></div>
+        <div class="loader-text">Loading Memories</div>
+        <div class="loader-hint" id="loader-hint"></div>
+    </div>
+
+    <script>
+        (function () {
+            var hint = document.getElementById('loader-hint');
+            setTimeout(function () {
+                if (hint) hint.textContent = '网络较慢，正在从 CDN 加载 3D 引擎…';
+            }, 8000);
+            setTimeout(function () {
+                if (!document.getElementById('loader')) return;
+                if (hint) {
+                    hint.innerHTML = '加载超过 25 秒，可能是网络问题 —— 换 4G/5G 或稍后重试。<br>（技术细节：cdn.jsdelivr.net 被限速或拦截）';
+                }
+            }, 25000);
+        })();
+    </script>
+
+    <div id="canvas-container"></div>
+
+    <!-- 开始页 -->
+    <div id="start-screen">
+        <div class="start-inner">
+            <div class="start-en">MERRY CHRISTMAS</div>
+            <h1 class="start-title">一棵能挂照片的圣诞树</h1>
+            <p class="start-sub">用手势点亮它 · 挂上你自己的照片</p>
+
+            <ul class="start-guide">
+                <li><span>🤏</span><b>左手捏合</b><i>放大看照片</i></li>
+                <li><span>✌️</span><b>右手 2/3/4 指</b><i>星云 / 花环 / 爱心</i></li>
+                <li><span>🖐️</span><b>双手张开</b><i>星光散开</i></li>
+                <li><span>✊</span><b>握拳</b><i>聚成圣诞树</i></li>
+            </ul>
+
+            <button id="start-btn" class="start-btn" type="button">开 始</button>
+            <p class="start-note">点击后开启音乐与摄像头 · 没有摄像头也能用鼠标/触摸玩</p>
+        </div>
+    </div>
+
+    <div id="ui-layer">
+        <h1 class="page-title">Merry Christmas</h1>
+
+        <button id="panel-toggle" class="panel-toggle" type="button" title="隐藏/显示控制面板（U）" aria-label="切换控制面板">
+            <span class="panel-toggle-icon">▾</span>
+        </button>
+
+        <div class="controls-wrapper" id="controls-panel">
+            <!-- 照片 -->
+            <div class="panel-section">
+                <span class="panel-label">照片</span>
+                <div class="btn-group">
+                    <label class="upload-btn folder-only" title="选择整个文件夹">
+                        <span class="btn-icon">📁</span><span class="btn-text">文件夹</span>
+                        <input type="file" id="folder-input" webkitdirectory directory multiple>
+                    </label>
+                    <label class="upload-btn" title="选择多张照片">
+                        <span class="btn-icon">🖼</span><span class="btn-text">照片</span>
+                        <input type="file" id="file-input" multiple accept="image/*">
+                    </label>
+                </div>
+                <div id="photo-note" class="photo-note"></div>
+            </div>
+
+            <!-- 音乐 -->
+            <div class="panel-section">
+                <span class="panel-label">音乐</span>
+                <div class="btn-group">
+                    <button class="upload-btn" id="music-btn" type="button" title="音乐开关（M）">
+                        <span class="btn-icon">♪</span><span class="btn-text">音乐</span>
+                    </button>
+                    <button class="upload-btn icon-only" id="music-next" type="button" title="下一首（N）">⏭</button>
+                </div>
+                <div class="volume-row">
+                    <span class="vol-icon">🔈</span>
+                    <input id="music-vol" class="music-vol" type="range" min="0" max="1" step="0.05" aria-label="音量">
+                    <em id="music-name"></em>
+                </div>
+            </div>
+
+            <!-- 树色 -->
+            <div class="panel-section">
+                <span class="panel-label">树色</span>
+                <div class="theme-row" id="theme-row"></div>
+            </div>
+
+            <!-- 标题 -->
+            <div class="panel-section">
+                <span class="panel-label">标题</span>
+                <div class="btn-group">
+                    <button class="upload-btn" id="title-btn" type="button" title="编辑标题（P）">
+                        <span class="btn-icon">✎</span><span class="btn-text">改标题</span>
+                    </button>
+                </div>
+            </div>
+
+            <!-- 摄像头 -->
+            <div class="panel-section">
+                <span class="panel-label">摄像头</span>
+                <div class="btn-group">
+                    <button class="upload-btn" id="cam-preview-btn" type="button" title="显示/隐藏摄像头画面（V）">
+                        <span class="btn-icon">👁</span><span class="btn-text">显示画面</span>
+                    </button>
+                    <button class="upload-btn" id="hand-overlay-btn" type="button" title="显示/隐藏手部骨架（B）">
+                        <span class="btn-icon">🦴</span><span class="btn-text">手部骨架</span>
+                    </button>
+                    <button class="upload-btn" id="swap-hands-btn" type="button" title="如果左右手反了，点这里互换">
+                        <span class="btn-icon">🔄</span><span class="btn-text">左右互换</span>
+                    </button>
+                </div>
+            </div>
+
+            <!-- 场景全屏 -->
+            <div class="panel-section">
+                <span class="panel-label">场景全屏</span>
+                <div class="btn-group">
+                    <button class="upload-btn" id="scene-fs-btn" type="button" title="圣诞树全屏（G）">
+                        <span class="btn-icon">⛶</span><span class="btn-text">全屏看树</span>
+                    </button>
+                </div>
+            </div>
+
+            <!-- 相框 -->
+            <div class="panel-section">
+                <span class="panel-label">相框</span>
+                <div class="frame-row" id="frame-row"></div>
+            </div>
+
+
+            <!-- 形态（触摸设备） -->
+            <div class="panel-section touch-only">
+                <span class="panel-label">形态</span>
+                <div class="btn-group">
+                    <button class="upload-btn" id="mode-tree" type="button">聚树</button>
+                    <button class="upload-btn" id="mode-scatter" type="button">散开铺满</button>
+                    <button class="upload-btn" id="mode-focus" type="button">看照片</button>
+                </div>
+            </div>
+
+            <!-- 其它 -->
+            <div class="btn-group compact">
+            <div class="btn-group compact">
+                <button class="upload-btn icon-only" id="save-btn" type="button" title="保存图片">💾</button>
+                <button class="upload-btn icon-only" id="help-btn" type="button" title="玩法说明">?</button>
+            </div>
+
+            <p class="hint-text desktop-only">
+                <kbd>U</kbd> 收起面板 · <kbd>H</kbd> 全隐藏 · <kbd>T</kbd>/<kbd>S</kbd>/<kbd>B</kbd> 形态 · <kbd>F</kbd> 全屏 · <kbd>C</kbd> 换色 · <kbd>M</kbd> 音乐
+            </p>
+            <p class="hint-text touch-only">单指拖拽旋转 · 双指缩放</p>
+        </div>
+    </div>
+
+    <!-- 标题编辑弹窗 -->
+    <div id="title-editor" hidden>
+        <div class="title-card">
+            <h2>自定义标题</h2>
+
+            <label class="field">
+                <span>标题文字（支持中英文）</span>
+                <input id="title-text" type="text" maxlength="40" placeholder="Merry Christmas / 我的圣诞树" autocomplete="off">
+            </label>
+
+            <label class="field">
+                <span>字号 <em id="title-size-val">自动</em></span>
+                <input id="title-size" type="range" min="0" max="96" step="2" value="0">
+            </label>
+
+            <label class="field">
+                <span>字距 <em id="title-spacing-val">默认</em></span>
+                <input id="title-spacing" type="range" min="0" max="24" step="1" value="0">
+            </label>
+
+            <label class="field">
+                <span>颜色 <em id="title-color-val">金色渐变</em></span>
+                <div class="color-row">
+                    <input id="title-color" type="color" value="#eebb66">
+                    <button id="title-color-reset" class="mini-btn" type="button">用渐变</button>
+                </div>
+            </label>
+
+            <label class="field">
+                <span>上下位置 <em id="title-offset-val">0</em></span>
+                <input id="title-offset" type="range" min="-80" max="120" step="2" value="0">
+            </label>
+
+            <div class="title-preview">
+                <span class="preview-label">预览</span>
+                <div id="title-preview-text">Merry Christmas</div>
+            </div>
+
+            <div class="title-actions">
+                <button id="title-reset" class="upload-btn" type="button">恢复默认</button>
+                <button id="title-close" class="upload-btn onboarding-start" type="button">完成</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- 玩法说明 -->
+    <div id="onboarding" hidden>        <div class="onboarding-card">
+            <h2>用手势控制这棵树</h2>
+            <ul class="gesture-list">
+                <li><span class="gesture-emoji">🤏</span><strong>捏合</strong><span>拇指食指捏在一起 → 放大看照片（不用松手）</span></li>
+                <li><span class="gesture-emoji">✌️</span><strong>伸 2 指</strong><span>星光云</span></li>
+                <li><span class="gesture-emoji">🤟</span><strong>伸 3 指</strong><span>圣诞花环</span></li>
+                <li><span class="gesture-emoji">🖖</span><strong>伸 4 指</strong><span>爱心</span></li>
+                <li><span class="gesture-emoji">✊</span><strong>握拳</strong><span>聚成圣诞树</span></li>
+                <li><span class="gesture-emoji">🖐️</span><strong>双手张开</strong><span>星光铺满全屏</span></li>
+                <li><span class="gesture-emoji">⛶</span><strong>全屏相册</strong><span>按 F 或点「全屏播放」，整屏显示照片，ESC 退出</span></li>
+            </ul>
+            <p class="onboarding-note">
+                没有摄像头也能玩：<span class="desktop-only">拖拽旋转、滚轮缩放，<kbd>T</kbd>/<kbd>S</kbd>/<kbd>B</kbd> 切换形态。</span><span class="touch-only">单指拖拽、双指缩放，底部按钮切换形态。</span>
+            </p>
+            <button class="upload-btn onboarding-start" id="onboarding-close" type="button">知道了</button>
+        </div>
+    </div>
+
+    <div id="webcam-wrapper">
+        <video id="webcam" autoplay playsinline muted></video>
+        <div id="hand-badge">—</div>
+        <div id="debug-info">—</div>
+        <div id="status-info">准备中…</div>
+    </div>
+
+    <script src="js/vendor/heic2any.min.js"></script>
+    <script type="module" src="js/main.js"></script>
+    <!-- 形态切换栏（参考「拾光圣诞」的 4 形态设计） -->
+    <nav id="shape-dock" aria-label="粒子形态">
+        <button type="button" data-shape="0" class="selected"><span>♧</span>圣诞树</button>
+        <button type="button" data-shape="1"><span>✧</span>星光云</button>
+        <button type="button" data-shape="2"><span>❋</span>圣诞花环</button>
+        <button type="button" data-shape="3"><span>♡</span>爱心</button>
+    </nav>
+
+</body>
+</html>
